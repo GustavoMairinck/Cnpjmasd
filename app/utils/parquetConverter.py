@@ -41,8 +41,8 @@ def normalize_folder_to_parquet(
             has_header=False,
             separator=";",
             encoding="utf8-lossy",
-            infer_schema=False,              # 🔴 DESLIGA inferência
-            schema_overrides={              # 🔴 força tudo String
+            infer_schema=False,              # DESLIGA inferência
+            schema_overrides={              # força tudo String
                 f"column_{i}": pl.Utf8 for i in range(1, 31)
             },
             low_memory=True,
@@ -80,12 +80,14 @@ def normalize_folder_to_parquet(
 
 
 csv_folder = Path(r"E:\Ic\assets\estabelecimentos\202601")
+
+parquet_base = "app\data\parquet"
+
+
 out = normalize_folder_to_parquet(
-    csv_folder=csv_folder,
-    parquet_base=None,           # usa ./data/parquet por padrão
-    snapshot="2026-01",
-      # ou None
-   # true tenta criar um .parquet único (não recomendado)
+    csv_folder = csv_folder,
+    parquet_base = parquet_base,         
+    snapshot="2026-01" 
 )
 
 
