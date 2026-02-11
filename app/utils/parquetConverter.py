@@ -5,6 +5,7 @@ import polars as pl
 
 
 def normalize_folder_to_parquet(
+    dataset: str,
     csv_folder: Path,
     parquet_base: Path | None = None,
     snapshot: str = "2026-01",
@@ -22,10 +23,10 @@ def normalize_folder_to_parquet(
 
     parquet_base = Path(parquet_base or "data/parquet")
 
-    parquet_dir = parquet_base / "estabelecimentos" / f"snapshot={snapshot}"
+    parquet_dir = parquet_base / f"{dataset}" / f"V{snapshot}"
     parquet_dir.mkdir(parents=True, exist_ok=True)
 
-    parquet_file = parquet_dir / "estabelecimentos.parquet"
+    parquet_file = parquet_dir / f"{dataset}.parquet"
 
     print(f"📁 Entrada : {csv_folder}")
     print(f"📦 Saída   : {parquet_file}")
@@ -64,7 +65,7 @@ def normalize_folder_to_parquet(
     )
 
     manifest = {
-        "dataset": "estabelecimentos",
+        "dataset": dataset,
         "snapshot": snapshot,
         "files": [p.name for p in csv_files],
         "created_at": datetime.now(UTC).isoformat(),
@@ -77,19 +78,6 @@ def normalize_folder_to_parquet(
 
     print("✅ Dataset parquet criado com sucesso")
     return parquet_file
-
-
-csv_folder = Path(r"E:\Ic\app\data\assets\estabelecimentos\202601")
-
-parquet_base = "app\data\parquet"
-
-
-out = normalize_folder_to_parquet(
-    csv_folder = csv_folder,
-    parquet_base = parquet_base,         
-    snapshot="2026-01" 
-)
-
 
 
 
