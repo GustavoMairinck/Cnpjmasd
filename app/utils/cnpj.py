@@ -4,6 +4,39 @@ import json
 import polars as pl
 
 
+ESTABELECIMENTOS_SCHEMA = {
+    "cnpj_basico": pl.Utf8,
+    "cnpj_ordem": pl.Utf8,
+    "cnpj_dv": pl.Utf8,
+    "identificador_matriz_filial": pl.Utf8,
+    "nome_fantasia": pl.Utf8,
+    "situacao_cadastral": pl.Utf8,
+    "data_situacao_cadastral": pl.Utf8,
+    "motivo_situacao_cadastral": pl.Utf8,
+    "nome_cidade_exterior": pl.Utf8,
+    "pais": pl.Utf8,
+    "data_inicio_atividade": pl.Utf8,
+    "cnae_fiscal_principal": pl.Utf8,
+    "cnae_fiscal_secundaria": pl.Utf8,
+    "tipo_logradouro": pl.Utf8,
+    "logradouro": pl.Utf8,
+    "numero": pl.Utf8,
+    "complemento": pl.Utf8,
+    "bairro": pl.Utf8,
+    "cep": pl.Utf8,
+    "uf": pl.Utf8,
+    "municipio": pl.Utf8,
+    "ddd1": pl.Utf8,
+    "telefone1": pl.Utf8,
+    "ddd2": pl.Utf8,
+    "telefone2": pl.Utf8,
+    "ddd_fax": pl.Utf8,
+    "fax": pl.Utf8,
+    "email": pl.Utf8,
+    "situacao_especial": pl.Utf8,
+    "data_situacao_especial": pl.Utf8,
+}
+
 def normalize_folder_to_parquet(
     csv_folder: Path,
     parquet_base: Path | None = None,
@@ -41,24 +74,22 @@ def normalize_folder_to_parquet(
             has_header=False,
             separator=";",
             encoding="utf8-lossy",
-            infer_schema=False,              
-            schema_overrides={             
-                f"column_{i}": pl.Utf8 for i in range(1, 31)
-            },
+            infer_schema=False,
+            new_columns=list(ESTABELECIMENTOS_SCHEMA.keys()),
+            schema_overrides=ESTABELECIMENTOS_SCHEMA,
             low_memory=True,
         )
 
-        lf = lf.with_columns([
-            pl.lit(snapshot).alias("snapshot"),
-            pl.lit(csv_file.name).alias("source_file"),
-        ])
+
 
         lazy_frames.append(lf)
 
     lf_all = pl.concat(lazy_frames, how="vertical")
+    
+    lflf = lf_all.drop("data_situacao_especial")
 
     print("💾 Gravando parquet (streaming)...")
-    lf_all.sink_parquet(
+    lflf.sink_parquet(
         parquet_file,
         compression="zstd",
     )
@@ -79,15 +110,14 @@ def normalize_folder_to_parquet(
     return parquet_file
 
 
-csv_folder = Path(r"E:\Ic\app\data\assets\estabelecimentos\202601")
+csv_folder = Path(r"E:\Ic\app\data\assets\estabelecimentos")
 
 parquet_base = ".\\data\\parquet"
 
 
 out = normalize_folder_to_parquet(
     csv_folder=csv_folder,
-    parquet_base=parquet_base,           
-    snapshot="2026-01",
+    parquet_base=parquet_base
 )
 
 
