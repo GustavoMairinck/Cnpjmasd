@@ -49,11 +49,6 @@ def normalize_folder_to_parquet(
             low_memory=True,
         )
 
-        lf = lf.with_columns([
-            pl.lit(snapshot).alias("snapshot"),
-            pl.lit(csv_file.name).alias("source_file"),
-        ])
-
         lazy_frames.append(lf)
 
     lf_all = pl.concat(lazy_frames, how="vertical")
