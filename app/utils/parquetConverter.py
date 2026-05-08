@@ -75,4 +75,4 @@ def normalize_folder_to_parquet(
     return parquet_file
 
 
-
+    

@@ -86,7 +86,7 @@ def normalize_folder_to_parquet(
 
     lf_all = pl.concat(lazy_frames, how="vertical")
     
-    lflf = lf_all.drop("data_situacao_especial")
+    lflf = lf_all.drop(["data_situacao_especial"])
 
     print("💾 Gravando parquet (streaming)...")
     lflf.sink_parquet(
