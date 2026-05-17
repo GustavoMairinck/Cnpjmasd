@@ -5,7 +5,7 @@ con = duckdb.connect("app/data/db_producao/app.duckdb")
 
 
 con.execute("""
-    CREATE TABLE IF NOT EXISTS  empresas  AS
+    CREATE TABLE empresas  AS
     SELECT
             
         column_1 AS cnpj_basico,
