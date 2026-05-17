@@ -1,8 +1,6 @@
 from __future__ import annotations
-
-import json
+import polars as pl
 import re
-from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -71,8 +69,6 @@ def find_csv_groups(assets_dir: Path) -> list[tuple[str, str, list[Path]]]:
 
 
 def convert_dataset(dataset: str, snapshot: str, files: list[Path]) -> Path:
-    import polars as pl
-
     parquet_dir = DEFAULT_PARQUET_DIR / dataset / snapshot_folder(snapshot)
     parquet_dir.mkdir(parents=True, exist_ok=True)
     parquet_file = parquet_dir / f"{dataset}.parquet"
@@ -97,28 +93,8 @@ def convert_dataset(dataset: str, snapshot: str, files: list[Path]) -> Path:
     ]
 
     pl.concat(lazy_frames, how="vertical").sink_parquet(parquet_file, compression="zstd")
-    write_manifest(parquet_dir, dataset, snapshot, files, parquet_file)
 
     return parquet_file
-
-
-def write_manifest(
-    parquet_dir: Path,
-    dataset: str,
-    snapshot: str,
-    files: list[Path],
-    parquet_file: Path,
-) -> None:
-    manifest = {
-        "dataset": dataset,
-        "snapshot": snapshot,
-        "created_at": datetime.now(UTC).isoformat(),
-        "source_files": [str(file) for file in files],
-        "parquet_file": str(parquet_file),
-    }
-
-    with (parquet_dir / "manifest.json").open("w", encoding="utf-8") as output:
-        json.dump(manifest, output, ensure_ascii=False, indent=2)
 
 
 def dataset_from_name(name: str) -> str | None:

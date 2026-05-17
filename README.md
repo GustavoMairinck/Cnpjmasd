@@ -94,6 +94,4 @@ app/data/parquet/empresas/V202601/empresas.parquet
 - `paises`
 - `qualificacoes`
 
-## Observacoes
 
-Os arquivos da Receita Federal podem ser grandes. O diretorio `app/data/` esta no `.gitignore`, entao os dados baixados, extraidos, bancos locais e Parquets gerados nao entram no repositorio.
