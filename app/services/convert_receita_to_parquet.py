@@ -8,17 +8,80 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ASSETS_DIR = PROJECT_ROOT / "app" / "data" / "assets"
 DEFAULT_PARQUET_DIR = PROJECT_ROOT / "app" / "data" / "parquet"
 
+DATASET_COLUMNS = {
+    "empresas": (
+        "cnpj_basico",
+        "razao_social",
+        "natureza_juridica",
+        "qualificacao_responsavel",
+        "capital_social",
+        "porte",
+        "ente_federativo_responsavel",
+    ),
+    "estabelecimentos": (
+        "cnpj_basico",
+        "cnpj_ordem",
+        "cnpj_dv",
+        "identificador_matriz_filial",
+        "nome_fantasia",
+        "situacao_cadastral",
+        "data_situacao_cadastral",
+        "motivo_situacao_cadastral",
+        "nome_cidade_exterior",
+        "pais",
+        "data_inicio_atividade",
+        "cnae_fiscal_principal",
+        "cnae_fiscal_secundaria",
+        "tipo_logradouro",
+        "logradouro",
+        "numero",
+        "complemento",
+        "bairro",
+        "cep",
+        "uf",
+        "municipio",
+        "ddd_1",
+        "telefone_1",
+        "ddd_2",
+        "telefone_2",
+        "ddd_fax",
+        "fax",
+        "correio_eletronico",
+        "situacao_especial",
+        "data_situacao_especial",
+    ),
+    "socios": (
+        "cnpj_basico",
+        "identificador_socio",
+        "nome_socio_razao_social",
+        "cnpj_cpf_socio",
+        "qualificacao_socio",
+        "data_entrada_sociedade",
+        "pais",
+        "representante_legal",
+        "nome_representante",
+        "qualificacao_representante_legal",
+        "faixa_etaria",
+    ),
+    "simples": (
+        "cnpj_basico",
+        "opcao_simples",
+        "data_opcao_simples",
+        "data_exclusao_simples",
+        "opcao_mei",
+        "data_opcao_mei",
+        "data_exclusao_mei",
+    ),
+    "cnaes": ("codigo", "descricao"),
+    "motivos": ("codigo", "descricao"),
+    "municipios": ("codigo", "descricao"),
+    "naturezas": ("codigo", "descricao"),
+    "paises": ("codigo", "descricao"),
+    "qualificacoes": ("codigo", "descricao"),
+}
+
 DATASET_COLUMN_COUNTS = {
-    "empresas": 7,
-    "estabelecimentos": 30,
-    "socios": 11,
-    "simples": 7,
-    "cnaes": 2,
-    "motivos": 2,
-    "municipios": 2,
-    "naturezas": 2,
-    "paises": 2,
-    "qualificacoes": 2,
+    dataset: len(columns) for dataset, columns in DATASET_COLUMNS.items()
 }
 
 DATASET_PATTERNS = (
@@ -75,7 +138,7 @@ def convert_dataset(dataset: str, snapshot: str, files: list[Path]) -> Path:
 
     print(f"PAR {dataset} {snapshot} ({len(files)} arquivo(s))")
 
-    columns = [f"column_{index}" for index in range(1, DATASET_COLUMN_COUNTS[dataset] + 1)]
+    columns = list(DATASET_COLUMNS[dataset])
     schema = {column: pl.Utf8 for column in columns}
 
     lazy_frames = [
