@@ -1,12 +1,17 @@
 from __future__ import annotations
-import polars as pl
+
+import os
 import re
 from pathlib import Path
+
+import polars as pl
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ASSETS_DIR = PROJECT_ROOT / "app" / "data" / "assets"
 DEFAULT_PARQUET_DIR = PROJECT_ROOT / "app" / "data" / "parquet"
+CPU_COUNT = os.cpu_count() or 1
+CSV_BATCH_SIZE = 262_144
 
 DATASET_COLUMNS = {
     "empresas": (
@@ -150,12 +155,17 @@ def convert_dataset(dataset: str, snapshot: str, files: list[Path]) -> Path:
             infer_schema=False,
             new_columns=columns,
             schema_overrides=schema,
-            low_memory=True,
+            n_threads=CPU_COUNT,
+            batch_size=CSV_BATCH_SIZE,
+            low_memory=False,
         )
         for file in files
     ]
 
-    pl.concat(lazy_frames, how="vertical").sink_parquet(parquet_file, compression="zstd")
+    pl.concat(lazy_frames, how="vertical").sink_parquet(
+        parquet_file,
+        compression="zstd",
+    )
 
     return parquet_file
 

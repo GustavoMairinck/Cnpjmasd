@@ -1,26 +1,26 @@
 from __future__ import annotations
 
+import os
 import sqlite3
+import sys
 from pathlib import Path
 
-try:
-    from .convert_receita_to_parquet import (
-        DATASET_COLUMNS,
-        DEFAULT_PARQUET_DIR,
-        PROJECT_ROOT,
-        snapshot_from_folder,
-    )
-except ImportError:
-    from convert_receita_to_parquet import (
-        DATASET_COLUMNS,
-        DEFAULT_PARQUET_DIR,
-        PROJECT_ROOT,
-        snapshot_from_folder,
-    )
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.services.convert_receita_to_parquet import (  # noqa: E402
+    DATASET_COLUMNS,
+    DEFAULT_PARQUET_DIR,
+    snapshot_from_folder,
+)
 
 
 DEFAULT_DATABASE = PROJECT_ROOT / "app" / "database" / "cnpj-base.db"
-BATCH_SIZE = 50_000
+LOAD_BATCH_SIZE = 500_000
+SQLITE_CACHE_MB = 4096
+SQLITE_MMAP_SIZE = 1_073_741_824
+CPU_COUNT = max(1, os.cpu_count() or 1)
 
 LOAD_ORDER = (
     "cnaes",
@@ -154,6 +154,8 @@ def main() -> None:
         raise RuntimeError("Nenhum parquet conhecido foi encontrado para importar.")
 
     with connect_database(DEFAULT_DATABASE) as connection:
+        configure_bulk_load(connection)
+
         for dataset in LOAD_ORDER:
             parquet_info = parquets.get(dataset)
             if parquet_info is None:
@@ -163,12 +165,27 @@ def main() -> None:
             create_table(connection, dataset)
             load_dataset(connection, dataset, snapshot, parquet_file)
 
+        connection.execute("PRAGMA optimize")
+
     print("Carga dos parquets da Receita finalizada.")
 
 
 def connect_database(database: Path) -> sqlite3.Connection:
     database.parent.mkdir(parents=True, exist_ok=True)
     return sqlite3.connect(database)
+
+
+def configure_bulk_load(connection: sqlite3.Connection) -> None:
+    connection.execute("PRAGMA page_size = 65536")
+    connection.execute("PRAGMA foreign_keys = OFF")
+    connection.execute("PRAGMA synchronous = OFF")
+    connection.execute("PRAGMA journal_mode = OFF")
+    connection.execute("PRAGMA temp_store = MEMORY")
+    connection.execute(f"PRAGMA cache_size = -{SQLITE_CACHE_MB * 1024}")
+    connection.execute(f"PRAGMA mmap_size = {SQLITE_MMAP_SIZE}")
+    connection.execute(f"PRAGMA threads = {CPU_COUNT}")
+    connection.execute("PRAGMA locking_mode = EXCLUSIVE")
+    print("SQLite otimizado para carga.")
 
 
 def discover_latest_parquets(parquet_dir: Path) -> dict[str, tuple[Path, str]]:
@@ -221,12 +238,16 @@ def insert_parquet_rows(
     parquet_file: Path,
 ) -> int:
     try:
+        import pyarrow as pa
         import pyarrow.parquet as pq
     except ImportError as exc:
         raise RuntimeError(
             "A carga dos parquets precisa do pacote pyarrow. "
             "Instale com: pip install pyarrow"
         ) from exc
+
+    pa.set_cpu_count(CPU_COUNT)
+    pa.set_io_thread_count(CPU_COUNT)
 
     parquet = pq.ParquetFile(parquet_file)
     columns = list(DATASET_COLUMNS[dataset])
@@ -235,18 +256,24 @@ def insert_parquet_rows(
 
     total = 0
     print(f"LOAD {dataset}: {parquet_file}")
+    cursor = connection.cursor()
 
     try:
-        for batch in parquet.iter_batches(batch_size=BATCH_SIZE, columns=columns):
+        cursor.execute("BEGIN")
+        for batch in parquet.iter_batches(
+            batch_size=LOAD_BATCH_SIZE,
+            columns=columns,
+        ):
             values = [
                 batch.column(index).to_pylist()
                 for index in range(batch.num_columns)
             ]
 
-            connection.executemany(insert_sql, zip(*values))
-            connection.commit()
+            cursor.executemany(insert_sql, zip(*values))
             total += batch.num_rows
             print(f"LOAD {dataset}: {total} linha(s)")
+
+        connection.commit()
     except Exception:
         connection.rollback()
         raise
