@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import argparse
 import re
 import shutil
+import sys
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -10,17 +13,24 @@ from xml.etree import ElementTree
 
 import requests
 
-try:
-    from .convert_receita_to_parquet import DEFAULT_ASSETS_DIR, dataset_from_name, snapshot_folder
-except ImportError:
-    from convert_receita_to_parquet import DEFAULT_ASSETS_DIR, dataset_from_name, snapshot_folder
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.services.common import (  # noqa: E402
+    DEFAULT_ASSETS_DIR,
+    normalize_snapshot,
+    snapshot_folder,
+)
+from app.services.convert_receita_to_parquet import dataset_from_name  # noqa: E402
 
 
 DEFAULT_ZIP_DIR = DEFAULT_ASSETS_DIR / "zip"
 SHARE_TOKEN = "YggdBLfdninEJX9"
 WEBDAV_URL = "https://arquivos.receitafederal.gov.br/public.php/webdav"
 TIMEOUT = (30, 300)
-RETRIES = 3
+RETRIES = 5
+RETRY_BACKOFF_SECONDS = 5
 MAX_WORKERS = 3
 DAV_NS = {"d": "DAV:"}
 
@@ -31,8 +41,13 @@ class ReceitaFile:
     url: str
 
 
-def main() -> None:
-    snapshot, files = list_receita_files()
+class IncompleteDownload(Exception):
+    pass
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    snapshot, files = list_receita_files(args.snapshot)
     version_dir = snapshot_folder(snapshot)
     zip_dir = DEFAULT_ZIP_DIR / version_dir
 
@@ -46,8 +61,24 @@ def main() -> None:
     print("Download finalizado.")
 
 
-def list_receita_files() -> tuple[str, list[ReceitaFile]]:
-    snapshot = discover_latest_snapshot()
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Baixa e extrai os arquivos publicos de CNPJ da Receita Federal."
+    )
+    parser.add_argument(
+        "--snapshot",
+        help="Competencia no formato AAAA-MM. Padrao: a mais recente publicada.",
+    )
+    return parser.parse_args(argv)
+
+
+def list_receita_files(snapshot: str | None = None) -> tuple[str, list[ReceitaFile]]:
+    if snapshot is None:
+        snapshot = discover_latest_snapshot()
+    else:
+        digits = normalize_snapshot(snapshot)
+        snapshot = f"{digits[:4]}-{digits[4:]}"
+
     root = webdav_root(f"{WEBDAV_URL}/{snapshot}")
     base_url = f"https://arquivos.receitafederal.gov.br/public.php/dav/files/{SHARE_TOKEN}/{snapshot}"
     files: list[ReceitaFile] = []
@@ -126,22 +157,46 @@ def download_one_file(file: ReceitaFile, target: Path) -> Path:
     for attempt in range(1, RETRIES + 1):
         try:
             print(f"GET {file.name} ({attempt}/{RETRIES})")
-            with requests.get(file.url, stream=True, timeout=TIMEOUT) as response:
-                response.raise_for_status()
-                with temp.open("wb") as output:
-                    for chunk in response.iter_content(chunk_size=1024 * 1024):
-                        if chunk:
-                            output.write(chunk)
-
+            stream_to_file(file.url, temp)
             temp.replace(target)
             print(f"DONE {file.name}")
             return target
-        except requests.exceptions.Timeout:
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            if status is not None and status < 500:
+                raise
             if attempt == RETRIES:
                 raise
-            print(f"TIMEOUT {file.name}; tentando novamente")
+            wait_before_retry(file.name, exc, attempt)
+        except (requests.RequestException, IncompleteDownload) as exc:
+            if attempt == RETRIES:
+                raise
+            wait_before_retry(file.name, exc, attempt)
 
     return target
+
+
+def stream_to_file(url: str, temp: Path) -> None:
+    with requests.get(url, stream=True, timeout=TIMEOUT) as response:
+        response.raise_for_status()
+        expected = response.headers.get("Content-Length")
+        compressed = bool(response.headers.get("Content-Encoding"))
+        written = 0
+
+        with temp.open("wb") as output:
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                if chunk:
+                    output.write(chunk)
+                    written += len(chunk)
+
+    if expected and not compressed and written != int(expected):
+        raise IncompleteDownload(f"recebidos {written} de {expected} bytes")
+
+
+def wait_before_retry(name: str, exc: Exception, attempt: int) -> None:
+    wait = RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1)
+    print(f"RETRY {name}: {exc.__class__.__name__}: {exc}; nova tentativa em {wait}s")
+    time.sleep(wait)
 
 
 def extract_zip_files(zip_files: list[Path], assets_dir: Path, version_dir: str) -> list[Path]:
@@ -150,7 +205,15 @@ def extract_zip_files(zip_files: list[Path], assets_dir: Path, version_dir: str)
     for zip_file in zip_files:
         print(f"ZIP {zip_file.name}")
 
-        with zipfile.ZipFile(zip_file) as archive:
+        try:
+            archive = zipfile.ZipFile(zip_file)
+        except zipfile.BadZipFile as exc:
+            zip_file.unlink()
+            raise RuntimeError(
+                f"{zip_file.name} esta corrompido e foi removido. Rode o download novamente."
+            ) from exc
+
+        with archive:
             for member in archive.infolist():
                 if member.is_dir():
                     continue
@@ -164,14 +227,16 @@ def extract_zip_files(zip_files: list[Path], assets_dir: Path, version_dir: str)
                 target_dir.mkdir(parents=True, exist_ok=True)
                 target = target_dir / member_name
 
-                if target.exists() and target.stat().st_size > 0:
+                if target.exists() and target.stat().st_size == member.file_size:
                     print(f"OK  {dataset}/{version_dir}/{member_name} ja existe")
                     extracted.append(target)
                     continue
 
                 print(f"OUT {dataset}/{version_dir}/{member_name}")
-                with archive.open(member) as source, target.open("wb") as output:
+                temp = target.with_name(target.name + ".part")
+                with archive.open(member) as source, temp.open("wb") as output:
                     shutil.copyfileobj(source, output)
+                temp.replace(target)
 
                 extracted.append(target)
 

@@ -9,9 +9,10 @@ local de vinculos empresariais consultavel por CNPJ.
 - Baixa os arquivos ZIP da competencia mais recente disponivel no WebDAV
   publico da Receita Federal.
 - Extrai os arquivos para `app/data/assets/{dataset}/VYYYYMM`.
-- Converte os CSVs extraidos para Parquet em
+- Converte os CSVs (Latin-1) para Parquet com DuckDB em
   `app/data/parquet/{dataset}/VYYYYMM`.
-- Carrega os Parquets em `app/database/cnpj-base.db`.
+- Carrega os Parquets em um banco por competencia:
+  `app/database/cnpj-VYYYYMM.db`.
 - Gera vinculos entre empresas, socios, enderecos, telefones e e-mails.
 - Consulta um CNPJ pelo terminal, calculando o relatorio e o IC sob demanda.
 
@@ -46,104 +47,139 @@ Instale as dependencias:
 pip install -r requirements.txt
 ```
 
+Para rodar os testes, instale tambem as dependencias de desenvolvimento:
+
+```bash
+pip install -r requirements-dev.txt
+```
+
 ## Como usar
 
-Baixe e extraia os arquivos da Receita:
+Todos os passos ficam em uma CLI unica:
 
 ```bash
-python app/services/download_receita_files.py
+python -m app --help
 ```
 
-Converta os CSVs extraidos para Parquet:
+Executar o pipeline inteiro (download, conversao, carga e vinculos):
 
 ```bash
-python app/services/convert_receita_to_parquet.py
+python -m app pipeline
 ```
 
-Carregue os Parquets no SQLite:
+Ou cada passo separado:
 
 ```bash
-python app/services/load_receita_parquet_to_sqlite.py
-```
-
-Gere a base relacional de vinculos:
-
-```bash
-python app/services/generate_relationship_tables.py
+python -m app download
+python -m app convert
+python -m app load
+python -m app generate
 ```
 
 Para validar rapidamente em poucos registros:
 
 ```bash
-python app/services/generate_relationship_tables.py --limit-rows 10000
+python -m app generate --limit-rows 10000
 ```
 
-Consulte um CNPJ basico ou completo:
+Consultar um CNPJ basico ou completo, numerico ou alfanumerico:
 
 ```bash
-python app/services/generate_relationship_tables.py --cnpj 41273590
+python -m app query 41273590
+python -m app query 12.ABC.345/01DE-35
 ```
+
+Saida em JSON e subgrafo em HTML:
+
+```bash
+python -m app query 41273590 --json
+python -m app query 41273590 --html grafo.html
+```
+
+Os scripts em `app/services/` continuam executaveis diretamente, por exemplo
+`python app/services/generate_relationship_tables.py --cnpj 41273590`.
+
+### Retomada e reprocessamento
+
+- `download`: pula ZIPs ja baixados e arquivos ja extraidos com o tamanho
+  correto. Downloads e extracoes sao gravados em `.part` e renomeados no fim.
+- `convert`: pula Parquets mais novos que os CSVs. Use `--force` para refazer.
+- `load`: cada competencia gera um banco proprio. O banco e montado em
+  `cnpj-VYYYYMM.db.partial` e so ganha o nome final quando a carga termina.
+  Se a competencia ja foi carregada, o passo e pulado (use `--force`).
+- `generate`: usa o banco mais recente (ou `--database`). A geracao pode ser
+  retomada com `--start-at` (`stage-ete`, `stage-socio`, `entidade`,
+  `vinculo`, `cleanup`), desde que a area de preparo seja da mesma
+  competencia e do mesmo `--limit-rows`.
 
 ## Estrutura dos dados
 
-Depois do download, os CSVs ficam em:
-
 ```text
-app/data/assets/{dataset}/VYYYYMM
+app/data/assets/{dataset}/VYYYYMM/            CSVs extraidos
+app/data/parquet/{dataset}/VYYYYMM/           Parquets convertidos
+app/database/cnpj-VYYYYMM.db                  banco SQLite da competencia
+app/database/cnpj-VYYYYMM-stage/              preparo da geracao (temporario)
 ```
 
-Depois da conversao, os Parquets ficam em:
+## Arquitetura da geracao de vinculos
 
-```text
-app/data/parquet/{dataset}/VYYYYMM/{dataset}.parquet
-```
+A geracao e hibrida: o DuckDB transforma, o SQLite serve as consultas.
 
-Depois da carga, o SQLite fica em:
+1. Normalizacao em paralelo (um processo por nucleo): endereco, telefone,
+   e-mail e socio de cada linha viram chaves canonicas, gravadas em Parquet
+   na area de preparo.
+2. Agregacao no DuckDB: contagem de empresas por entidade, numeracao das
+   entidades e juncao com as empresas. O DuckDB roda em paralelo e grava em
+   disco o que nao cabe na memoria (limite de 60% da RAM).
+3. Publicacao no SQLite: o resultado entra ordenado pela chave primaria, e os
+   indices secundarios so sao criados no fim.
+4. A area de preparo e apagada.
 
-```text
-app/database/cnpj-base.db
-```
+O SQLite responde cada consulta por CNPJ em menos de 1 ms.
 
-## Relacionamentos gerados
+## Tabelas geradas
 
-A geracao relacional agora segue o modelo de consulta por subgrafo: o script
-nao calcula o resultado final para todas as empresas. Ele cria uma base de
-vinculos indexada e deixa o relatorio completo para o momento da pesquisa.
+- `entidade`: cada socio, endereco, telefone ou e-mail, com id inteiro,
+  rotulo legivel e a quantidade de empresas que apontam para ele.
+- `vinculo`: liga uma empresa (CNPJ basico) a uma entidade.
+- `pipeline_metadata`: competencia carregada e datas de carga e geracao.
 
-Tabelas principais:
+Tipos de entidade: `SOCIO`, `ENDERECO`, `TELEFONE`, `EMAIL`.
 
-- `ligacao`: vinculos estruturais de socios e matriz/filial.
-- `link_ete`: vinculos compartilhados de endereco, telefone e email.
-- `relationship_target_stats`: contagem de empresas e estabelecimentos por
-  entidade intermediaria.
+Enderecos, telefones e e-mails so viram entidade quando aparecem em mais de
+uma empresa. Endereco repetido apenas entre matriz e filial da mesma empresa
+nao conta como compartilhado. Socios entram integralmente e sao ligados a
+empresa, nao apenas a matriz.
 
-Tipos de entidade:
-
-- `SOCIO`
-- `ENDERECO`
-- `TELEFONE`
-- `EMAIL`
-
-Enderecos, telefones e e-mails so entram quando sao compartilhados por mais de
-uma empresa e por ate 1000 empresas. Esse corte remove dados genericos demais
-e reduz o volume gravado. Socios entram integralmente, pois tambem compoem a
-estrutura societaria da empresa consultada.
+Socio pessoa juridica vira `PJ_` + CNPJ basico. Isso cobre o layout antigo da
+Receita (CNPJ completo do socio) e o layout de agosto/2026, que publica so o
+radical de 8 posicoes.
 
 Uma empresa A e considerada relacionada a uma empresa B quando ambas apontam
-para a mesma entidade intermediaria, por exemplo o mesmo socio, telefone,
-endereco ou e-mail.
+para a mesma entidade, ou quando uma e socia da outra.
+
+### Alvos genericos
+
+Entidades com mais de 1000 empresas (escritorios contabeis, centrais de
+atendimento, coworkings) ficam na base com a contagem real, mas nao sao
+expandidas na consulta. O corte pode ser ajustado com `--max-shared`. Como a
+contagem e mantida, estar em um alvo generico continua penalizando o IC.
 
 ## Consulta por CNPJ
 
-A consulta local faz quatro coisas:
+A consulta:
 
-1. Busca os dados cadastrais da empresa em `empresas` e `estabelecimentos`.
-2. Busca os vinculos diretos em `ligacao` e `link_ete`.
-3. Encontra outras empresas que compartilham os mesmos vinculos.
-4. Calcula o IC e imprime o resumo no terminal.
+1. Busca os dados cadastrais em `empresas`, `estabelecimentos` e `simples`.
+2. Busca as entidades da empresa em `vinculo`.
+3. Encontra outras empresas ligadas as mesmas entidades, alem de
+   controladoras e participacoes societarias.
+4. Ordena as relacionadas por peso (Resource Allocation): cada entidade
+   compartilhada soma `1/k`, onde `k` e o numero de empresas dela; vinculo
+   societario direto soma 1.
+5. Calcula o IC e imprime o resumo.
 
-Esse modelo evita materializar `company_relationship_scores` para dezenas de
-milhoes de empresas antes de saber qual CNPJ sera pesquisado.
+O CNPJ alfanumerico (IN RFB 2.229/2024) e aceito, e o digito verificador e
+conferido.
 
 ## Criterios e pesos do IC
 
@@ -151,24 +187,26 @@ O Indice de Confiabilidade Empresarial e uma medida heuristica e explicavel.
 Ele nao deve ser interpretado como prova de fraude, mas como um indicador
 cadastral-relacional para priorizar analises.
 
-Pesos iniciais:
-
-- Situacao cadastral: 25%.
-- Consistencia cadastral: 20%.
-- Relacionamentos societarios: 25%.
-- Dados compartilhados: 20%.
-- Metrica simples de grafo: 10%.
-
-A formula inicial e:
-
 ```text
 IC =
-0,25 * Score Situacao Cadastral +
-0,20 * Score Consistencia Cadastral +
-0,25 * Score Societario +
-0,20 * Score Dados Compartilhados +
-0,10 * Score Grafo
+0,25 * Situacao Cadastral +
+0,20 * Consistencia Cadastral +
+0,25 * Societario +
+0,20 * Dados Compartilhados +
+0,10 * Grafo
 ```
+
+- Situacao cadastral: melhor situacao entre os estabelecimentos (ativa 100,
+  suspensa 40, inapta 20, baixada 10, nula 0); -10 se aberta ha menos de 180
+  dias; -10 se houver situacao especial.
+- Consistencia cadastral: proporcao de 7 campos preenchidos (e-mail,
+  telefone, endereco completo, CNAE, capital social, porte, natureza).
+- Societario: 65 sem socios, exceto empresario individual (2135) e
+  administracao publica (1xxx), que nao tem quadro societario; penalidade
+  quando um socio aparece em muitas empresas.
+- Dados compartilhados: penalidade pelo maior grupo de empresas que
+  compartilha o mesmo endereco, telefone ou e-mail.
+- Grafo: numero de empresas alcancadas por endereco, telefone ou e-mail.
 
 Escala:
 
@@ -177,6 +215,34 @@ Escala:
 40 a 69  = confiabilidade moderada
 70 a 100 = alta confiabilidade
 ```
+
+## Avaliacao do IC
+
+Sensibilidade aos pesos (correlacao de Spearman do ranking e quantas empresas
+mudam de faixa quando os pesos variam):
+
+```bash
+python -m app evaluate sensitivity --sample 2000
+```
+
+Comparacao com empresas sancionadas. Baixe o CSV do CEIS ou do CNEP em
+https://portaldatransparencia.gov.br/download-de-dados/ceis e rode:
+
+```bash
+python -m app evaluate sanctions --file CEIS.csv --sample 2000
+```
+
+O resultado mostra o AUC do IC e de cada componente. Situacao cadastral pode
+refletir a propria sancao, entao leia o AUC por componente antes de concluir.
+
+## Testes
+
+```bash
+python -m pytest
+```
+
+Os testes geram uma competencia sintetica no formato real da Receita
+(Latin-1, `;`, aspas) e rodam conversao, carga, geracao e consulta.
 
 ## Datasets reconhecidos
 

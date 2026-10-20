@@ -16,6 +16,8 @@ env/
 app/data/
 app/database/*.db
 app/database/*.db-*
+app/database/*.partial
+app/database/*-stage/
 app/database/duckdb-temp/
 duckdb_extensions/
 *.sqlite

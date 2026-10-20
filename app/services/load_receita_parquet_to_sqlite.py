@@ -1,26 +1,34 @@
 from __future__ import annotations
 
-import os
+import argparse
 import sqlite3
 import sys
+import time
+from contextlib import closing
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.services.convert_receita_to_parquet import (  # noqa: E402
-    DATASET_COLUMNS,
+from app.services.common import (  # noqa: E402
+    CPU_COUNT,
+    DEFAULT_DATABASE_DIR,
     DEFAULT_PARQUET_DIR,
+    database_path,
+    normalize_snapshot,
+    partial_path,
+    read_metadata,
     snapshot_from_folder,
+    write_metadata,
 )
+from app.services.convert_receita_to_parquet import DATASET_COLUMNS  # noqa: E402
 
 
-DEFAULT_DATABASE = PROJECT_ROOT / "app" / "database" / "cnpj-base.db"
 LOAD_BATCH_SIZE = 500_000
 SQLITE_CACHE_MB = 4096
 SQLITE_MMAP_SIZE = 1_073_741_824
-CPU_COUNT = max(1, os.cpu_count() or 1)
+REQUIRED_DATASETS = ("empresas", "estabelecimentos", "socios")
 
 LOAD_ORDER = (
     "cnaes",
@@ -147,27 +155,82 @@ CREATE_TABLE_SQL = {
 }
 
 
-def main() -> None:
-    parquets = discover_latest_parquets(DEFAULT_PARQUET_DIR)
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    database = load_snapshot(
+        DEFAULT_PARQUET_DIR,
+        DEFAULT_DATABASE_DIR,
+        snapshot=args.snapshot,
+        force=args.force,
+    )
+    print(f"Carga dos parquets da Receita finalizada: {database}")
 
-    if not parquets:
-        raise RuntimeError("Nenhum parquet conhecido foi encontrado para importar.")
 
-    with connect_database(DEFAULT_DATABASE) as connection:
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Carrega os parquets de uma competencia em app/database/cnpj-VAAAAMM.db. "
+            "Cada competencia gera um banco proprio."
+        )
+    )
+    parser.add_argument(
+        "--snapshot",
+        help="Competencia AAAA-MM. Padrao: a mais recente com empresas, estabelecimentos e socios.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Recria o banco da competencia mesmo que ele ja exista.",
+    )
+    return parser.parse_args(argv)
+
+
+def load_snapshot(
+    parquet_dir: Path,
+    database_dir: Path,
+    snapshot: str | None = None,
+    force: bool = False,
+) -> Path:
+    snapshot, parquets = discover_snapshot_parquets(parquet_dir, snapshot)
+    final_database = database_path(snapshot, database_dir)
+
+    if final_database.exists() and not force:
+        print(f"SKIP {final_database.name}: competencia {snapshot} ja carregada (use --force)")
+        return final_database
+
+    database = partial_path(final_database)
+    if force:
+        final_database.unlink(missing_ok=True)
+        database.unlink(missing_ok=True)
+
+    print(f"Competencia: {snapshot}")
+    print(f"Banco: {final_database}")
+
+    with closing(connect_database(database)) as connection:
         configure_bulk_load(connection)
+        loaded_snapshot = read_metadata(connection).get("snapshot")
+        if loaded_snapshot and loaded_snapshot != snapshot:
+            raise RuntimeError(
+                f"{database} pertence a competencia {loaded_snapshot}, nao a {snapshot}. "
+                "Apague o arquivo .partial ou use --force."
+            )
+        write_metadata(connection, snapshot=snapshot)
 
         for dataset in LOAD_ORDER:
-            parquet_info = parquets.get(dataset)
-            if parquet_info is None:
+            parquet_file = parquets.get(dataset)
+            if parquet_file is None:
+                print(f"AVISO {dataset}: parquet da competencia {snapshot} nao encontrado")
                 continue
 
-            parquet_file, snapshot = parquet_info
             create_table(connection, dataset)
             load_dataset(connection, dataset, snapshot, parquet_file)
 
+        create_source_indexes(connection)
+        write_metadata(connection, loaded_at=time.strftime("%Y-%m-%d %H:%M:%S"))
         connection.execute("PRAGMA optimize")
 
-    print("Carga dos parquets da Receita finalizada.")
+    database.replace(final_database)
+    return final_database
 
 
 def connect_database(database: Path) -> sqlite3.Connection:
@@ -188,23 +251,50 @@ def configure_bulk_load(connection: sqlite3.Connection) -> None:
     print("SQLite otimizado para carga.")
 
 
-def discover_latest_parquets(parquet_dir: Path) -> dict[str, tuple[Path, str]]:
-    parquets: dict[str, tuple[Path, str]] = {}
+def discover_snapshot_parquets(
+    parquet_dir: Path,
+    snapshot: str | None = None,
+) -> tuple[str, dict[str, Path]]:
+    by_snapshot: dict[str, dict[str, Path]] = {}
 
     for dataset in DATASET_COLUMNS:
-        dataset_dir = parquet_dir / dataset
-        candidates: list[tuple[str, Path]] = []
-
-        for parquet_file in dataset_dir.glob(f"V*/{dataset}.parquet"):
+        for parquet_file in (parquet_dir / dataset).glob(f"V*/{dataset}.parquet"):
             if parquet_file.is_file():
-                snapshot = snapshot_from_folder(parquet_file.parent.name)
-                candidates.append((snapshot, parquet_file))
+                found = snapshot_from_folder(parquet_file.parent.name)
+                by_snapshot.setdefault(found, {})[dataset] = parquet_file
 
-        if candidates:
-            snapshot, parquet_file = sorted(candidates)[-1]
-            parquets[dataset] = (parquet_file, snapshot)
+    if snapshot is not None:
+        snapshot = normalize_snapshot(snapshot)
+        if snapshot not in by_snapshot:
+            raise RuntimeError(f"Nenhum parquet encontrado para a competencia {snapshot}.")
+    else:
+        complete = [
+            found
+            for found, datasets in by_snapshot.items()
+            if all(dataset in datasets for dataset in REQUIRED_DATASETS)
+        ]
+        if not complete:
+            raise RuntimeError(
+                "Nenhuma competencia com parquets de "
+                f"{', '.join(REQUIRED_DATASETS)} foi encontrada."
+            )
+        snapshot = max(complete)
 
-    return parquets
+    parquets = by_snapshot[snapshot]
+    missing = [dataset for dataset in REQUIRED_DATASETS if dataset not in parquets]
+    if missing:
+        raise RuntimeError(
+            f"Competencia {snapshot} sem parquets obrigatorios: {', '.join(missing)}."
+        )
+    return snapshot, parquets
+
+
+def create_source_indexes(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_socios_cnpj_basico ON socios(cnpj_basico)"
+    )
+    connection.commit()
+    print("IDX socios(cnpj_basico)")
 
 
 def create_table(connection: sqlite3.Connection, dataset: str) -> None:
@@ -220,7 +310,7 @@ def load_dataset(
     parquet_file: Path,
 ) -> None:
     if table_has_data(connection, dataset):
-        print(f"SKIP {dataset}: tabela ja possui dados")
+        print(f"SKIP {dataset}: ja carregada nesta competencia (retomada)")
         return
 
     row_count = insert_parquet_rows(connection, dataset, parquet_file)
