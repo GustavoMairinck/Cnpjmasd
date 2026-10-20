@@ -23,6 +23,7 @@ from app.services.common import (  # noqa: E402
     write_metadata,
 )
 from app.services.convert_receita_to_parquet import DATASET_COLUMNS  # noqa: E402
+from app.services.quality_checks import STATUS_ERROR, read_report  # noqa: E402
 
 
 LOAD_BATCH_SIZE = 500_000
@@ -162,6 +163,7 @@ def main(argv: list[str] | None = None) -> None:
         DEFAULT_DATABASE_DIR,
         snapshot=args.snapshot,
         force=args.force,
+        ignore_quality=args.ignore_quality,
     )
     print(f"Carga dos parquets da Receita finalizada: {database}")
 
@@ -182,6 +184,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="Recria o banco da competencia mesmo que ele ja exista.",
     )
+    parser.add_argument(
+        "--ignore-quality",
+        action="store_true",
+        help="Carrega mesmo que a checagem de qualidade tenha encontrado erros.",
+    )
     return parser.parse_args(argv)
 
 
@@ -190,9 +197,12 @@ def load_snapshot(
     database_dir: Path,
     snapshot: str | None = None,
     force: bool = False,
+    ignore_quality: bool = False,
 ) -> Path:
     snapshot, parquets = discover_snapshot_parquets(parquet_dir, snapshot)
     final_database = database_path(snapshot, database_dir)
+    quality = read_report(parquet_dir, snapshot)
+    quality_status = quality["status"] if quality else "nao verificada"
 
     if final_database.exists() and not force:
         print(f"SKIP {final_database.name}: competencia {snapshot} ja carregada (use --force)")
@@ -203,7 +213,15 @@ def load_snapshot(
         final_database.unlink(missing_ok=True)
         database.unlink(missing_ok=True)
 
-    print(f"Competencia: {snapshot}")
+    if quality is None:
+        print(f"AVISO competencia {snapshot} sem checagem de qualidade (python -m app check)")
+    elif quality["status"] == STATUS_ERROR and not ignore_quality:
+        raise RuntimeError(
+            f"A checagem de qualidade da competencia {snapshot} encontrou erros. "
+            "Veja python -m app check ou use --ignore-quality."
+        )
+
+    print(f"Competencia: {snapshot} (qualidade: {quality_status})")
     print(f"Banco: {final_database}")
 
     with closing(connect_database(database)) as connection:
@@ -214,7 +232,7 @@ def load_snapshot(
                 f"{database} pertence a competencia {loaded_snapshot}, nao a {snapshot}. "
                 "Apague o arquivo .partial ou use --force."
             )
-        write_metadata(connection, snapshot=snapshot)
+        write_metadata(connection, snapshot=snapshot, quality_status=quality_status)
 
         for dataset in LOAD_ORDER:
             parquet_file = parquets.get(dataset)

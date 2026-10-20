@@ -61,7 +61,7 @@ Todos os passos ficam em uma CLI unica:
 python -m app --help
 ```
 
-Executar o pipeline inteiro (download, conversao, carga e vinculos):
+Executar o pipeline inteiro (download, conversao, checagem, carga e vinculos):
 
 ```bash
 python -m app pipeline
@@ -72,6 +72,7 @@ Ou cada passo separado:
 ```bash
 python -m app download
 python -m app convert
+python -m app check
 python -m app load
 python -m app generate
 ```
@@ -104,9 +105,15 @@ Os scripts em `app/services/` continuam executaveis diretamente, por exemplo
 - `download`: pula ZIPs ja baixados e arquivos ja extraidos com o tamanho
   correto. Downloads e extracoes sao gravados em `.part` e renomeados no fim.
 - `convert`: pula Parquets mais novos que os CSVs. Use `--force` para refazer.
+  Linhas com colunas faltando sao rejeitadas e registradas em
+  `{dataset}.rejects.json`, ao lado do Parquet, em vez de abortar a conversao.
+- `check`: confere a competencia e grava `app/data/parquet/_qualidade/VYYYYMM.json`
+  (ver "Checagens de qualidade"). Termina com erro se algo bloquear a carga.
 - `load`: cada competencia gera um banco proprio. O banco e montado em
   `cnpj-VYYYYMM.db.partial` e so ganha o nome final quando a carga termina.
   Se a competencia ja foi carregada, o passo e pulado (use `--force`).
+  A carga e recusada se a checagem de qualidade tiver erros
+  (use `--ignore-quality` para carregar mesmo assim).
 - `generate`: usa o banco mais recente (ou `--database`). A geracao pode ser
   retomada com `--start-at` (`stage-ete`, `stage-socio`, `entidade`,
   `vinculo`, `cleanup`), desde que a area de preparo seja da mesma
@@ -120,6 +127,30 @@ app/data/parquet/{dataset}/VYYYYMM/           Parquets convertidos
 app/database/cnpj-VYYYYMM.db                  banco SQLite da competencia
 app/database/cnpj-VYYYYMM-stage/              preparo da geracao (temporario)
 ```
+
+## Checagens de qualidade
+
+`python -m app check` le os Parquets da competencia com DuckDB e classifica o
+resultado em `ok`, `aviso` ou `erro`.
+
+Erros (bloqueiam a carga):
+
+- `empresas`, `estabelecimentos` ou `socios` ausente ou vazio.
+- Mais de 0,1% de linhas rejeitadas na conversao.
+- CNPJ duplicado em `empresas` ou `estabelecimentos`.
+- Linhas sem CNPJ basico.
+
+Avisos (comparando com a competencia anterior, quando existe):
+
+- Numero de linhas mudou mais de 10%.
+- Percentual de campos vazios mudou mais de 5 pontos.
+- Distribuicao da situacao cadastral mudou mais de 5 pontos.
+- Formato do documento do socio PJ (14 ou 8 posicoes) mudou mais de 20
+  pontos, sinal de mudanca de layout como a de agosto/2026.
+- Mais de 1% de estabelecimentos ou socios sem empresa correspondente.
+
+Limitacao: com o modo tolerante do DuckDB, linhas com colunas a mais sao
+truncadas sem registro; so as com colunas faltando sao rejeitadas.
 
 ## Arquitetura da geracao de vinculos
 

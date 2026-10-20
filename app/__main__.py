@@ -7,12 +7,13 @@ import sys
 COMMANDS = {
     "download": ("app.services.download_receita_files", "baixa e extrai os ZIPs da Receita"),
     "convert": ("app.services.convert_receita_to_parquet", "converte os CSVs para Parquet"),
+    "check": ("app.services.quality_checks", "confere a qualidade dos Parquets da competencia"),
     "load": ("app.services.load_receita_parquet_to_sqlite", "carrega os Parquets no SQLite"),
     "generate": ("app.services.generate_relationship_tables", "gera as tabelas de vinculo"),
     "query": ("app.services.cnpj_report", "consulta um CNPJ e calcula o IC"),
     "evaluate": ("app.services.evaluate_index", "sensibilidade dos pesos e validacao CEIS/CNEP"),
 }
-PIPELINE = ("download", "convert", "load", "generate")
+PIPELINE = ("download", "convert", "check", "load", "generate")
 
 
 def usage() -> str:

@@ -84,9 +84,14 @@ def partner(basico: str, identificador: str, nome: str, documento: str, qualific
     return [basico, identificador, nome, documento, qualificacao, "20150101", "", "***000000**", "", "00", "5"]
 
 
-def known_rows() -> dict[str, list[list[str]]]:
+def known_rows(partner_layout: str = "misto") -> dict[str, list[list[str]]]:
     k = KNOWN
     holding_doc_old = "".join(cnpj_full(k["holding"], "0001"))
+    holding_doc_new = k["holding"]
+    if partner_layout == "completo":
+        holding_doc_new = holding_doc_old
+    elif partner_layout == "radical":
+        holding_doc_old = holding_doc_new
     companies = [
         company(k["holding"], "HOLDING PARTICIPAÇÕES S.A.", natureza="2054", porte="05"),
         company(k["acucar"], "AÇÚCAR SÃO JOÃO LTDA"),
@@ -108,7 +113,7 @@ def known_rows() -> dict[str, list[list[str]]]:
     ]
     partners = [
         # Layout novo (ago/2026): socio PJ so com o radical.
-        partner(k["acucar"], "1", "HOLDING PARTICIPAÇÕES S.A.", k["holding"], "22"),
+        partner(k["acucar"], "1", "HOLDING PARTICIPAÇÕES S.A.", holding_doc_new, "22"),
         # Layout antigo: CNPJ completo do socio PJ.
         partner(k["pecas"], "1", "HOLDING PARTICIPAÇÕES S.A.", holding_doc_old, "22"),
         partner(k["acucar"], "2", "MARIA JOSÉ DE SOUZA", "***111111**"),
@@ -202,9 +207,10 @@ def write_snapshot(
     hub_size: int = 8,
     small_group_size: int = 4,
     seed: int = 7,
+    partner_layout: str = "misto",
 ) -> None:
     parts = [
-        known_rows(),
+        known_rows(partner_layout),
         group_rows("90", hub_size, HUB_EMAIL, "HUB"),
         group_rows("80", small_group_size, SMALL_GROUP_EMAIL, "GRUPO"),
     ]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from app.services.common import (  # noqa: E402
 # os acentos por U+FFFD.
 CSV_ENCODING = "latin-1"
 IGNORED_SUFFIXES = (".part", ".partial", ".zip")
+REJECT_SAMPLE_SIZE = 20
 
 DATASET_COLUMNS = {
     "empresas": (
@@ -228,18 +230,52 @@ def convert_dataset(
                     encoding = {sql_string(CSV_ENCODING)},
                     auto_detect = false,
                     strict_mode = false,
+                    store_rejects = true,
                     columns = {{{columns}}}
                 )
             ) TO {sql_string(temp)} (FORMAT parquet, COMPRESSION zstd)
             """
         )
+        rejects = collect_rejects(connection)
 
+    rejects_file(parquet_file).write_text(json.dumps(rejects, ensure_ascii=False, indent=2))
+    if rejects["rejeitadas"]:
+        print(f"AVISO {dataset} {snapshot}: {rejects['rejeitadas']} linha(s) rejeitada(s)")
     temp.replace(parquet_file)
     return parquet_file
 
 
+def rejects_file(parquet_file: Path) -> Path:
+    return parquet_file.with_name(parquet_file.stem + ".rejects.json")
+
+
+def collect_rejects(connection) -> dict:
+    # Linhas com colunas faltando vao para reject_errors em vez de abortar a
+    # conversao. Com strict_mode = false, colunas a mais sao truncadas pelo
+    # DuckDB sem registro; aspas soltas dentro do texto sao aceitas.
+    rows = connection.execute(
+        """
+        SELECT DISTINCT s.file_path, e.line, e.error_type, e.csv_line
+        FROM reject_errors AS e
+        JOIN reject_scans AS s USING (scan_id, file_id)
+        ORDER BY s.file_path, e.line
+        """
+    ).fetchall()
+    by_type: dict[str, int] = {}
+    for _, _, error_type, _ in rows:
+        by_type[str(error_type)] = by_type.get(str(error_type), 0) + 1
+    return {
+        "rejeitadas": len(rows),
+        "por_tipo": by_type,
+        "exemplos": [
+            {"arquivo": Path(path).name, "linha": line, "erro": str(error_type), "conteudo": content}
+            for path, line, error_type, content in rows[:REJECT_SAMPLE_SIZE]
+        ],
+    }
+
+
 def is_up_to_date(parquet_file: Path, sources: list[Path]) -> bool:
-    if not parquet_file.exists():
+    if not parquet_file.exists() or not rejects_file(parquet_file).exists():
         return False
     newest_source = max(source.stat().st_mtime for source in sources)
     return parquet_file.stat().st_mtime >= newest_source
