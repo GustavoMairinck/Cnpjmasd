@@ -41,17 +41,34 @@ No Linux/macOS:
 source .venv/bin/activate
 ```
 
-Instale as dependencias:
+Instale as dependencias com as versoes travadas (testadas):
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.lock
 ```
 
-Para rodar os testes, instale tambem as dependencias de desenvolvimento:
+Para rodar os testes, use o lock de desenvolvimento:
 
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.lock
 ```
+
+### Dependencias
+
+- `requirements.txt` e `requirements-dev.txt`: o que o projeto precisa, com
+  teto na versao maior das bibliotecas de execucao (uma versao maior nova pode
+  quebrar a API, como o Polars 2.0 fez com o codigo antigo).
+- `requirements.lock` e `requirements-dev.lock`: versoes exatas com hashes,
+  validas para Python 3.11+ em Linux, macOS e Windows.
+
+Para atualizar as versoes travadas:
+
+```bash
+uv pip compile requirements.txt --universal --python-version 3.11 --generate-hashes -o requirements.lock
+uv pip compile requirements-dev.txt --universal --python-version 3.11 --generate-hashes -o requirements-dev.lock
+```
+
+Depois de atualizar, rode `python -m pytest` antes de commitar.
 
 ## Como usar
 
