@@ -102,8 +102,12 @@ Os scripts em `app/services/` continuam executaveis diretamente, por exemplo
 
 ### Retomada e reprocessamento
 
-- `download`: pula ZIPs ja baixados e arquivos ja extraidos com o tamanho
-  correto. Downloads e extracoes sao gravados em `.part` e renomeados no fim.
+- `download`: grava `app/data/assets/zip/VYYYYMM/manifest.json` com tamanho,
+  ETag (informados pelo WebDAV da Receita) e SHA-256 de cada ZIP, alem dos
+  arquivos extraidos. Um ZIP so e reaproveitado se tamanho e ETag ainda
+  conferem; se a Receita republicar o arquivo, ele e baixado de novo. Erros de
+  rede e downloads incompletos sao repetidos ate 5 vezes. Downloads e
+  extracoes sao gravados em `.part` e renomeados no fim.
 - `convert`: pula Parquets mais novos que os CSVs. Use `--force` para refazer.
   Linhas com colunas faltando sao rejeitadas e registradas em
   `{dataset}.rejects.json`, ao lado do Parquet, em vez de abortar a conversao.
