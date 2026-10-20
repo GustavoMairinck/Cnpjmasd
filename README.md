@@ -299,6 +299,9 @@ python -m pytest
 Os testes geram uma competencia sintetica no formato real da Receita
 (Latin-1, `;`, aspas) e rodam conversao, carga, geracao e consulta.
 
+O GitHub Actions (`.github/workflows/tests.yml`) roda os testes a cada push e
+pull request, em Linux e Windows, com Python 3.11 e 3.14.
+
 ## Datasets reconhecidos
 
 - `empresas`
