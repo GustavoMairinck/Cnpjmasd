@@ -41,8 +41,10 @@ LOAD_ORDER = (
     "empresas",
     "simples",
     "estabelecimentos",
-    "socios",
 )
+# A geracao de vinculos le socios direto do Parquet e a consulta usa so
+# entidade/vinculo; a tabela bruta (dezenas de milhoes de linhas) e opcional.
+OPTIONAL_DATASETS = ("socios",)
 
 CREATE_TABLE_SQL = {
     "empresas": """
@@ -164,6 +166,7 @@ def main(argv: list[str] | None = None) -> None:
         snapshot=args.snapshot,
         force=args.force,
         ignore_quality=args.ignore_quality,
+        with_socios=args.with_socios,
     )
     print(f"Carga dos parquets da Receita finalizada: {database}")
 
@@ -189,6 +192,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="Carrega mesmo que a checagem de qualidade tenha encontrado erros.",
     )
+    parser.add_argument(
+        "--with-socios",
+        action="store_true",
+        help="Carrega tambem a tabela bruta socios (so para consultas SQL avulsas).",
+    )
     return parser.parse_args(argv)
 
 
@@ -198,6 +206,7 @@ def load_snapshot(
     snapshot: str | None = None,
     force: bool = False,
     ignore_quality: bool = False,
+    with_socios: bool = False,
 ) -> Path:
     snapshot, parquets = discover_snapshot_parquets(parquet_dir, snapshot)
     final_database = database_path(snapshot, database_dir)
@@ -232,9 +241,14 @@ def load_snapshot(
                 f"{database} pertence a competencia {loaded_snapshot}, nao a {snapshot}. "
                 "Apague o arquivo .partial ou use --force."
             )
-        write_metadata(connection, snapshot=snapshot, quality_status=quality_status)
+        write_metadata(
+            connection,
+            snapshot=snapshot,
+            quality_status=quality_status,
+            socios_carregado="sim" if with_socios else "nao",
+        )
 
-        for dataset in LOAD_ORDER:
+        for dataset in (*LOAD_ORDER, *(OPTIONAL_DATASETS if with_socios else ())):
             parquet_file = parquets.get(dataset)
             if parquet_file is None:
                 print(f"AVISO {dataset}: parquet da competencia {snapshot} nao encontrado")
@@ -243,7 +257,10 @@ def load_snapshot(
             create_table(connection, dataset)
             load_dataset(connection, dataset, snapshot, parquet_file)
 
-        create_source_indexes(connection)
+        if with_socios:
+            create_source_indexes(connection)
+        else:
+            print("SKIP socios: a geracao le direto do Parquet (use --with-socios para carregar)")
         write_metadata(connection, loaded_at=time.strftime("%Y-%m-%d %H:%M:%S"))
         connection.execute("PRAGMA optimize")
 

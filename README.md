@@ -135,6 +135,9 @@ Os scripts em `app/services/` continuam executaveis diretamente, por exemplo
   Se a competencia ja foi carregada, o passo e pulado (use `--force`).
   A carga e recusada se a checagem de qualidade tiver erros
   (use `--ignore-quality` para carregar mesmo assim).
+  A tabela bruta `socios` nao e carregada: a geracao de vinculos le socios
+  direto do Parquet e a consulta usa so `entidade`/`vinculo`. Para consultas
+  SQL avulsas, use `--with-socios`.
 - `generate`: usa o banco mais recente (ou `--database`). A geracao pode ser
   retomada com `--start-at` (`stage-ete`, `stage-socio`, `entidade`,
   `vinculo`, `cleanup`), desde que a area de preparo seja da mesma

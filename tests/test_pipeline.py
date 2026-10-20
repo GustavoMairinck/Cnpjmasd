@@ -42,6 +42,19 @@ def test_database_is_per_snapshot_and_stage_is_removed(pipeline):
     assert metadata["relationships_limit_rows"] == "0"
 
 
+def test_raw_partner_table_is_optional(pipeline, tmp_path):
+    with closing(sqlite3.connect(pipeline["database"])) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert "socios" not in tables
+
+    database = load_snapshot(pipeline["base"] / "parquet", tmp_path / "db", with_socios=True)
+    with closing(sqlite3.connect(database)) as connection:
+        rows = connection.execute("SELECT count(*) FROM socios").fetchone()[0]
+        metadata = dict(connection.execute("SELECT chave, valor FROM pipeline_metadata"))
+    assert rows > 0
+    assert metadata["socios_carregado"] == "sim"
+
+
 def test_partner_company_links_old_and_new_layouts(pipeline):
     holding = report(pipeline, KNOWN["holding"])
     owned = {item["cnpj_basico"] for item in holding["participacoes"]}
